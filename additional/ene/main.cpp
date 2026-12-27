@@ -1,10 +1,41 @@
 #include "ene.hpp"
 #include <atomic>
 #include <filesystem>
+#include <locale>
 #include <mutex>
 #include <thread>
 
 using namespace ene;
+
+// Keep the sample statistics in extended precision, but never send a
+// long double to the platform's stream formatter.
+struct Statistic {
+    long double mean = 0, m2 = 0;
+    int count = 0;
+
+    void add(long double x) {
+        const long double delta = x - mean;
+        ++count;
+        mean += delta / count;
+        m2 += delta * (x - mean);
+    }
+
+    double sd() const {
+        require(count > 1 && isfinite(m2) && m2 >= 0, "Invalid sample variance");
+        return sqrt(static_cast<double>(m2 / (count - 1)));
+    }
+};
+
+string csvNumber(double value) {
+    require(isfinite(value) && value >= 0, "Invalid measurement");
+    stringstream number;
+    number.imbue(locale::classic());
+    number << setprecision(14) << value;
+    double check = 0;
+    require(bool(number >> check) && number.eof() && abs(check - value) <= 1e-13 * value,
+            "CSV numeric conversion failed");
+    return number.str();
+}
 
 int main(int argc, char **argv) {
     try {
@@ -41,34 +72,26 @@ int main(int argc, char **argv) {
         if (error)
             rethrow_exception(error);
         ostringstream summary;
-        summary << "Budget,Algorithm,Objective Value,Queries,Adaptive Rounds,Objective Value SD,Queries SD,Adaptive Rounds SD\n" << setprecision(14);
+        summary << "Budget,Algorithm,Objective Value,Queries,Adaptive Rounds,Objective Value SD,Queries SD,Adaptive Rounds SD\n";
         for (int b = 1; b <= budgets; ++b)
             for (int j = 0; j <= 3; ++j) {
-                double v = 0;
-                U64 q = 0, d = 0;
+                Statistic value, queries, rounds;
                 for (int t = 0; t < repetitions; ++t) {
                     const Point &p = results[(budgets-b) * repetitions + t][j];
                     require(p.queries >= p.rounds && p.rounds > 0 && isfinite(p.value) && p.value > 0,
                             "Invalid observation");
-                    v += p.value;
-                    q += p.queries;
-                    d += p.rounds;
+                    value.add(p.value);
+                    queries.add(p.queries);
+                    rounds.add(p.rounds);
                 }
-                long double vv = 0, qq = 0, dd = 0;
-                for (int t = 0; t < repetitions; ++t) {
-                    const Point &p = results[(budgets-b) * repetitions + t][j];
-                    const long double dv = p.value - static_cast<long double>(v)/repetitions;
-                    const long double dq = p.queries - static_cast<long double>(q)/repetitions;
-                    const long double dr = p.rounds - static_cast<long double>(d)/repetitions;
-                    vv += dv*dv;
-                    qq += dq*dq;
-                    dd += dr*dr;
-                }
-                summary << b << ',' << labels[j] << ',' << v/repetitions << ','
-                        << double(q)/repetitions << ',' << double(d)/repetitions << ','
-                        << sqrt(vv/(repetitions-1)) << ',' << sqrt(qq/(repetitions-1)) << ','
-                        << sqrt(dd/(repetitions-1)) << '\n';
+                summary << b << ',' << labels[j] << ','
+                        << csvNumber(static_cast<double>(value.mean)) << ','
+                        << csvNumber(static_cast<double>(queries.mean)) << ','
+                        << csvNumber(static_cast<double>(rounds.mean)) << ','
+                        << csvNumber(value.sd()) << ',' << csvNumber(queries.sd()) << ','
+                        << csvNumber(rounds.sd()) << '\n';
             }
+        require(bool(summary), "Cannot format results");
         const string path = "additional/ene/results/ene_movie.csv";
         filesystem::create_directories(filesystem::path(path).parent_path());
         ofstream out(path);

@@ -1,5 +1,6 @@
 import csv
 import math
+import sys
 from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
@@ -24,6 +25,13 @@ with (root / "ene_movie.csv").open(encoding="utf-8-sig", newline="") as f:
         sd = [float(row[k + " SD"]) for k in metrics]
         if not all(math.isfinite(v) and v >= 0 for v in sd):
             raise ValueError(f"Invalid standard deviation for {key}")
+        # Reject corrupted exports before replacing the figure. For ten
+        # integer counts, the smallest positive sample SD is 1/sqrt(10).
+        if any(0 < v < sys.float_info.min for v in sd):
+            raise ValueError(f"Subnormal SD for {key}. Rebuild and run python run.py ene.")
+        for metric, mean, spread in zip(metrics[1:], values[1:], sd[1:]):
+            if (spread == 0 and not mean.is_integer()) or (0 < spread < 1 / math.sqrt(10) - 1e-12):
+                raise ValueError(f"Inconsistent {metric} SD for {key}. Run python run.py ene.")
         data[key] = values
         deviations[key] = sd
 if set(data) != {(b, a) for b in x for a in algorithms}:
